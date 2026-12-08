@@ -63,8 +63,49 @@ window.dssExportPlotly = async function (rootId, fmt, stem, legendSections) {
     return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
   };
 
+  const resolvedMargin = () => {
+    // Live dendrogram autosize often stores effective margins only on _fullLayout.
+    const raw = (gd.layout && gd.layout.margin) || {};
+    const full = (gd._fullLayout && gd._fullLayout.margin) || {};
+    const pick = (key, fallback) => {
+      const a = Number(raw[key]);
+      if (Number.isFinite(a)) return a;
+      const b = Number(full[key]);
+      if (Number.isFinite(b)) return b;
+      return fallback;
+    };
+    return {
+      l: pick('l', 0),
+      r: pick('r', 0),
+      t: pick('t', 30),
+      b: pick('b', 0),
+    };
+  };
+
+  const applyPlotDomain = (fig, w, h) => {
+    // Keep the plot/scene inside the margin box so baked legend annotations
+    // in the bottom band cannot sit on top of the graphic (esp. gl3d).
+    const m = fig.layout.margin || {};
+    const l = Number(m.l) || 0;
+    const r = Number(m.r) || 0;
+    const t = Number(m.t) || 0;
+    const b = Number(m.b) || 0;
+    const x0 = Math.min(0.95, Math.max(0, l / w));
+    const x1 = Math.max(x0 + 0.02, Math.min(1, 1 - r / w));
+    const y0 = Math.min(0.95, Math.max(0, b / h));
+    const y1 = Math.max(y0 + 0.02, Math.min(1, 1 - t / h));
+    const domain = { x: [x0, x1], y: [y0, y1] };
+    if (fig.layout.scene) {
+      fig.layout.scene = Object.assign({}, fig.layout.scene, { domain: domain });
+    } else {
+      fig.layout.xaxis = Object.assign({}, fig.layout.xaxis || {}, { domain: domain.x });
+      fig.layout.yaxis = Object.assign({}, fig.layout.yaxis || {}, { domain: domain.y });
+    }
+  };
+
   const themedFigure = () => {
     const layout = JSON.parse(JSON.stringify(gd.layout || {}));
+    layout.margin = resolvedMargin();
     if (is3d && gd._fullLayout && gd._fullLayout.scene && gd._fullLayout.scene.camera) {
       layout.scene = layout.scene || {};
       layout.scene.camera = JSON.parse(JSON.stringify(gd._fullLayout.scene.camera));
@@ -208,13 +249,14 @@ window.dssExportPlotly = async function (rootId, fmt, stem, legendSections) {
     // (and under dendrogram leaf labels), not inside the existing margin.b.
     const oldB = Number((fig.layout.margin || {}).b) || 0;
     const totalH = height + legendH + gap;
+    const legendBand = legendH + gap;
     const anns = Array.isArray(fig.layout.annotations)
       ? fig.layout.annotations.slice()
       : [];
     const shapes = Array.isArray(fig.layout.shapes)
       ? fig.layout.shapes.slice()
       : [];
-    // Paper y=0 is the bottom of the figure; draw the legend in the new band.
+    // Paper y=0 is the bottom of the figure; keep legend inside the new band.
     const yPaper = (pxFromBottom) => pxFromBottom / totalH;
     const addText = (x, yFromBottom, text, bold) => {
       anns.push({
@@ -284,8 +326,10 @@ window.dssExportPlotly = async function (rootId, fmt, stem, legendSections) {
     fig.layout.width = width;
     fig.layout.height = totalH;
     const margin = Object.assign({}, fig.layout.margin || {});
-    margin.b = oldB + legendH + gap;
+    // Preserve original bottom chrome (leaf labels, etc.) above the legend band.
+    margin.b = oldB + legendBand;
     fig.layout.margin = margin;
+    applyPlotDomain(fig, width, totalH);
     return totalH;
   };
 

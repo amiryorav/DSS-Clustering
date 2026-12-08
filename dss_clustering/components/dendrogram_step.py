@@ -279,7 +279,7 @@ def _cluster_label_overlay(row: dict) -> rx.Component:
         z_index="2",
         color=row["color"],
         font_size=row["font_size"].to(str) + "px",
-        font_weight="600",
+        font_weight="bold",
         line_height="1",
         user_select="none",
         cursor="pointer",

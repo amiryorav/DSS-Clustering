@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from scipy.cluster.hierarchy import linkage
+from scipy.cluster.hierarchy import dendrogram, linkage
 
+from dss_clustering.colors import CLUSTER_PALETTE
 from dss_clustering.pipeline.dendrogram import (
     cluster_label_overlays,
+    cluster_palette,
+    cut_clusters,
     fit_linkage,
     make_dendrogram_figure,
+    renumber_clusters_by_leaf_order,
 )
 from dss_clustering.pipeline.metrics import (
     CORPUS_ALL,
@@ -389,3 +393,29 @@ def test_sync_labeled_cluster_ids_defaults_and_prunes():
     state.labeled_cluster_ids = ["1", "3"]
     DendrogramState._sync_labeled_cluster_ids(state, [2, 3, 4])
     assert state.labeled_cluster_ids == ["3", "4"]
+
+
+def test_renumber_clusters_follows_leaf_order_and_palette():
+    """Leftmost cluster becomes C1 and takes the first palette color."""
+    rng = np.random.default_rng(0)
+    embedding = rng.normal(size=(6, 2))
+    Z = linkage(embedding, method="ward", optimal_ordering=True)
+    cut = float(Z[:, 2].max()) * 0.4
+    raw = cut_clusters(Z, cut)
+    leaves = list(dendrogram(Z, no_plot=True)["leaves"])
+    assert int(raw[leaves[0]]) != 1  # SciPy id is not leftmost-first
+
+    remapped = renumber_clusters_by_leaf_order(Z, raw)
+    leaf_ids = [int(remapped[obs]) for obs in leaves]
+    assert leaf_ids[0] == 1
+    # New ids appear left → right as 1, 2, 3, …
+    first_seen: list[int] = []
+    for cid in leaf_ids:
+        if cid not in first_seen:
+            first_seen.append(cid)
+    assert first_seen == list(range(1, len(first_seen) + 1))
+
+    unique = sorted({int(c) for c in remapped})
+    palette = cluster_palette(len(unique))
+    assert remapped[leaves[0]] == 1
+    assert palette[0] == CLUSTER_PALETTE[0]

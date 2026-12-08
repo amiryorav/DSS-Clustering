@@ -21,6 +21,7 @@ from dss_clustering.pipeline.dendrogram import (
     fit_linkage,
     make_dendrogram_figure,
     max_cut_height,
+    renumber_clusters_by_leaf_order,
     strip_cluster_label_annotations,
 )
 
@@ -139,6 +140,7 @@ class DendrogramState(rx.State):
                 "font": {
                     "size": int(row["font_size"]),
                     "color": row["color"],
+                    "weight": "bold",
                 },
             }
             for row in self.cluster_label_overlays
@@ -583,7 +585,10 @@ class DendrogramState(rx.State):
 
         Z = bundle.Z
         doc_ids = list(bundle.document_ids)
-        cluster_ids = cut_clusters(Z, self.cut_height)
+        # Display ids 1…k follow leaf order (leftmost = C1), not SciPy merge ids.
+        cluster_ids = renumber_clusters_by_leaf_order(
+            Z, cut_clusters(Z, self.cut_height)
+        )
         unique = sorted({int(c) for c in cluster_ids})
         self._prune_cluster_customizations(unique)
         self._sync_labeled_cluster_ids(unique)

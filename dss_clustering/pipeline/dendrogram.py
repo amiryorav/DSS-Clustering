@@ -100,6 +100,31 @@ def cut_clusters(Z: np.ndarray, cut_height: float) -> np.ndarray:
     return fcluster(Z, t=t, criterion="distance")
 
 
+def renumber_clusters_by_leaf_order(
+    Z: np.ndarray,
+    raw_ids: np.ndarray,
+) -> np.ndarray:
+    """Remap SciPy cluster ids so 1 = leftmost on the dendrogram, then 2, 3, …
+
+    ``fcluster`` ids follow the merge tree, not leaf display order. Relabeling
+    by first leaf position keeps C-labels and the palette aligned left-to-right.
+    """
+    labels = np.asarray(raw_ids, dtype=int)
+    if labels.size == 0 or Z.size == 0:
+        return labels.copy()
+    leaves = list(dendrogram(Z, no_plot=True)["leaves"])
+    first_pos: dict[int, int] = {}
+    for pos, obs in enumerate(leaves):
+        if obs < 0 or obs >= labels.size:
+            continue
+        cid = int(labels[obs])
+        if cid not in first_pos:
+            first_pos[cid] = pos
+    ordered = sorted(first_pos, key=first_pos.get)
+    remap = {old: new for new, old in enumerate(ordered, start=1)}
+    return np.array([remap[int(c)] for c in labels], dtype=int)
+
+
 def default_cut_height(Z: np.ndarray) -> float:
     """Match the original scripts' default cut between merges 8 and 9."""
     if Z.size == 0:
@@ -303,6 +328,7 @@ def make_dendrogram_figure(
                     "font": {
                         "size": int(row["font_size"]),
                         "color": row["color"],
+                        "weight": "bold",
                     },
                 }
             )

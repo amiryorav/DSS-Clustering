@@ -66,6 +66,10 @@ def test_export_plot_script_stays_in_the_browser():
     assert "themedFigure" in script
     assert "pageIsDark" in script
     assert "#ffffff" in script
+    # Legend must reserve space under the plot, not paint over it.
+    assert "resolvedMargin" in script
+    assert "applyPlotDomain" in script
+    assert "scene" in script and "domain" in script
 
 
 def test_purge_cluster_label_script_deletes_orphaned_traces():
