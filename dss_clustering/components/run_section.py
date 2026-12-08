@@ -12,6 +12,7 @@ import reflex as rx
 from dss_clustering.components.busy import busy_banner
 from dss_clustering.components.section import under_hood
 from dss_clustering.states.export_state import ExportState
+from dss_clustering.states.plot_state import PlotState
 from dss_clustering.states.rescale_state import RescaleState
 from dss_clustering.states.svd_state import MODE_CONSTANT, MODE_SWEEP, SVDState
 from dss_clustering.states.vectorize_state import VectorizeState
@@ -60,7 +61,8 @@ def run_controls() -> rx.Component:
         rx.button(
             rx.icon("play", size=20),
             rx.cond(VectorizeState.has_matrix, "Run the analysis again", "Run the analysis"),
-            on_click=VectorizeState.build_matrix,
+            # A manual run starts clean: custom colors and labels revert.
+            on_click=[PlotState.reset_customizations, VectorizeState.build_matrix],
             loading=VectorizeState.is_running,
             disabled=VectorizeState.is_running,
             size="4",

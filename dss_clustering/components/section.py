@@ -45,6 +45,34 @@ def under_hood(*content: rx.Component) -> rx.Component:
     )
 
 
+def fold_panel(
+    title: str,
+    *content: rx.Component,
+    value: str | None = None,
+) -> rx.Component:
+    """Closed-by-default accordion with a titled chevron header (Legend, etc.)."""
+    item_value = value or "-".join(
+        part for part in title.lower().replace("/", " ").split() if part
+    )
+    return rx.accordion.root(
+        rx.accordion.item(
+            header=rx.text(title, size="2", weight="medium"),
+            content=rx.vstack(
+                *content,
+                spacing="3",
+                width="100%",
+                align="start",
+                padding_top="0.75rem",
+            ),
+            value=item_value,
+        ),
+        type="single",
+        collapsible=True,
+        variant="ghost",
+        width="100%",
+    )
+
+
 def _placeholder(text: str) -> rx.Component:
     return rx.center(
         rx.hstack(

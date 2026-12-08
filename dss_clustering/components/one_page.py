@@ -20,6 +20,7 @@ from dss_clustering.components.saved_config_step import saved_config_step
 from dss_clustering.components.section import page_section
 from dss_clustering.components.tables_step import tables_step
 from dss_clustering.components.help import tip_button
+from dss_clustering.components.load_saved_plot import load_saved_plot_bar
 from dss_clustering.site_content import ABOUT_BODY, ABOUT_SUMMARY
 from dss_clustering.states.dendrogram_state import DendrogramState
 from dss_clustering.states.nav_state import ANCHOR_TEXTS, NavState
@@ -99,6 +100,7 @@ def one_page() -> rx.Component:
     """Hero followed by the seven analysis sections."""
     return rx.vstack(
         _hero(),
+        load_saved_plot_bar(),
         page_section(
             "texts",
             "1",

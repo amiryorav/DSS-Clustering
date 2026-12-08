@@ -6,7 +6,11 @@ import numpy as np
 import pandas as pd
 from scipy.cluster.hierarchy import linkage
 
-from dss_clustering.pipeline.dendrogram import fit_linkage, make_dendrogram_figure
+from dss_clustering.pipeline.dendrogram import (
+    cluster_label_overlays,
+    fit_linkage,
+    make_dendrogram_figure,
+)
 from dss_clustering.pipeline.metrics import (
     CORPUS_ALL,
     SCOPE_BOOK,
@@ -205,8 +209,183 @@ def test_average_linkage_keeps_book_names_and_colors():
         cluster_colors={1: "#1F77B4"},
         cut_height=float(Z[:, 2].max()) * 0.5,
     )
-    texts = [a.text for a in fig.layout.annotations]
+    texts = [
+        a.text
+        for a in fig.layout.annotations
+        if isinstance(a.text, str) and a.text.startswith("<span")
+    ]
     assert len(texts) == 8
     assert all("Book" in text for text in texts)
     assert all('style="color:#' in text for text in texts)
     assert all("<i>" not in text for text in texts)
+
+
+def test_cluster_label_overlays_match_branch_colors():
+    embedding = np.array([[0.0, 0.0], [1.0, 0.0], [3.0, 0.0], [4.0, 0.0]])
+    Z = linkage(embedding, method="ward")
+    kwargs = dict(
+        document_ids=[10, 11, 12, 13],
+        cluster_ids=np.array([1, 1, 2, 2]),
+        cluster_colors={1: "#111111", 2: "#222222"},
+        cut_height=1.5,
+        cluster_label_texts={1: "C1", 2: "C2"},
+        show_cluster_label_ids={1, 2},
+    )
+    fig = make_dendrogram_figure(
+        Z,
+        leaf_labels=["A", "B", "C", "D"],
+        leaf_identity_colors=["red", "green", "blue", "yellow"],
+        **kwargs,
+    )
+    assert fig.data[-1].name == "leaves"
+    assert not any(t.name == "cluster-labels" for t in fig.data)
+    assert not any(a.text in ("C1", "C2") for a in fig.layout.annotations)
+    rows = cluster_label_overlays(Z, **kwargs)
+    assert {r["text"]: r["color"] for r in rows} == {
+        "C1": "#111111",
+        "C2": "#222222",
+    }
+    assert all(r["y"] > 0 for r in rows)
+    assert len({r["y"] for r in rows}) == 1
+    assert all(r["font_size"] >= 24 for r in rows)
+    assert all("calc(" in r["left"] and "calc(" in r["bottom"] for r in rows)
+
+    embedded = make_dendrogram_figure(
+        Z,
+        leaf_labels=["A", "B", "C", "D"],
+        leaf_identity_colors=["red", "green", "blue", "yellow"],
+        embed_cluster_labels=True,
+        **kwargs,
+    )
+    c_anns = [a for a in embedded.layout.annotations if a.text in ("C1", "C2")]
+    assert {a.text: a.font.color for a in c_anns} == {
+        "C1": "#111111",
+        "C2": "#222222",
+    }
+
+
+def test_mixed_link_color_is_light_gray():
+    from dss_clustering.pipeline.dendrogram import MIXED_LINK_COLOR
+
+    assert MIXED_LINK_COLOR == "#9ca3af"
+
+
+def test_links_above_cut_use_mixed_link_color():
+    from dss_clustering.pipeline.dendrogram import MIXED_LINK_COLOR
+
+    embedding = np.array([[0.0, 0.0], [1.0, 0.0], [3.0, 0.0], [4.0, 0.0]])
+    Z = linkage(embedding, method="ward")
+    cut = float(Z[:, 2].max()) * 0.5
+    fig = make_dendrogram_figure(
+        Z,
+        document_ids=[10, 11, 12, 13],
+        leaf_labels=["A", "B", "C", "D"],
+        leaf_identity_colors=["red", "green", "blue", "yellow"],
+        cluster_ids=np.array([1, 1, 2, 2]),
+        cluster_colors={1: "#111111", 2: "#222222"},
+        cut_height=cut,
+    )
+    above = [
+        t
+        for t in fig.data
+        if t.name != "cut"
+        and t.mode == "lines"
+        and t.y is not None
+        and max(t.y) > cut + 1e-9
+    ]
+    assert above
+    assert all(t.line.color == MIXED_LINK_COLOR for t in above)
+
+
+def test_view_zoom_narrows_axis_ranges():
+    embedding = np.array([[0.0, 0.0], [1.0, 0.0], [3.0, 0.0], [4.0, 0.0]])
+    Z = linkage(embedding, method="ward")
+    full = make_dendrogram_figure(
+        Z,
+        document_ids=[10, 11, 12, 13],
+        leaf_labels=["A", "B", "C", "D"],
+        leaf_identity_colors=["red", "green", "blue", "yellow"],
+        cluster_ids=np.array([1, 1, 2, 2]),
+        cluster_colors={1: "#111111", 2: "#222222"},
+        cut_height=1.5,
+        view_zoom=1.0,
+    )
+    zoomed = make_dendrogram_figure(
+        Z,
+        document_ids=[10, 11, 12, 13],
+        leaf_labels=["A", "B", "C", "D"],
+        leaf_identity_colors=["red", "green", "blue", "yellow"],
+        cluster_ids=np.array([1, 1, 2, 2]),
+        cluster_colors={1: "#111111", 2: "#222222"},
+        cut_height=1.5,
+        view_zoom=2.0,
+    )
+    full_x = full.layout.xaxis.range[1] - full.layout.xaxis.range[0]
+    zoom_x = zoomed.layout.xaxis.range[1] - zoomed.layout.xaxis.range[0]
+    assert zoom_x < full_x
+    assert zoomed.layout.xaxis.fixedrange is False
+
+
+def test_cluster_label_overlays_hidden_except_pins():
+    embedding = np.array([[0.0, 0.0], [1.0, 0.0], [3.0, 0.0]])
+    Z = linkage(embedding, method="ward")
+    rows = cluster_label_overlays(
+        Z,
+        document_ids=[10, 11, 12],
+        cluster_ids=np.array([1, 1, 2]),
+        cluster_colors={1: "orange", 2: "purple"},
+        cut_height=1.5,
+        cluster_label_texts={1: "C1", 2: "C2"},
+        show_cluster_label_ids={2},
+    )
+    assert [r["text"] for r in rows] == ["C2"]
+    assert rows[0]["color"] == "purple"
+
+
+def test_cluster_label_overlays_empty_when_all_hidden():
+    embedding = np.array([[0.0, 0.0], [1.0, 0.0], [3.0, 0.0]])
+    Z = linkage(embedding, method="ward")
+    fig = make_dendrogram_figure(
+        Z,
+        document_ids=[10, 11, 12],
+        leaf_labels=["A", "B", "C"],
+        leaf_identity_colors=["red", "green", "blue"],
+        cluster_ids=np.array([1, 1, 2]),
+        cluster_colors={1: "orange", 2: "purple"},
+        cut_height=1.5,
+    )
+    assert not any(t.name == "cluster-labels" for t in fig.data)
+    assert not any(
+        isinstance(a.text, str) and a.text in ("C1", "C2")
+        for a in fig.layout.annotations
+    )
+    rows = cluster_label_overlays(
+        Z,
+        document_ids=[10, 11, 12],
+        cluster_ids=np.array([1, 1, 2]),
+        cluster_colors={1: "orange", 2: "purple"},
+        cut_height=1.5,
+        cluster_label_texts={1: "C1", 2: "C2"},
+        show_cluster_label_ids=set(),
+    )
+    assert rows == []
+    assert fig.data[-1].name == "leaves"
+
+
+def test_sync_labeled_cluster_ids_defaults_and_prunes():
+    """Pins-only visibility: first paint all on; prune dead; add new as shown."""
+    from types import SimpleNamespace
+
+    from dss_clustering.states.dendrogram_state import DendrogramState
+
+    state = SimpleNamespace(
+        labeled_cluster_ids=[],
+        cluster_rows=[],
+    )
+    DendrogramState._sync_labeled_cluster_ids(state, [1, 2, 3])
+    assert state.labeled_cluster_ids == ["1", "2", "3"]
+
+    state.cluster_rows = [{"id": 1}, {"id": 2}, {"id": 3}]
+    state.labeled_cluster_ids = ["1", "3"]
+    DendrogramState._sync_labeled_cluster_ids(state, [2, 3, 4])
+    assert state.labeled_cluster_ids == ["3", "4"]

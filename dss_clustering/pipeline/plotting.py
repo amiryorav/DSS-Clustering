@@ -5,6 +5,13 @@ from __future__ import annotations
 import plotly.graph_objects as go
 
 
+# Scene-annotation label size (Scatter3d text is unreliable — Plotly.js #5360).
+LABEL_FONT_SIZE = 14
+
+# Unused by annotations path; kept for tests/callers that still mention blanks.
+_BLANK_LABEL = " "
+
+
 def make_3d_scatter(
     xs: list[float],
     ys: list[float],
@@ -16,25 +23,55 @@ def make_3d_scatter(
     document_ids: list[int],
     axis_titles: tuple[str, str, str],
     show_labels: bool,
+    label_colors: list[str] | None = None,
     height: int = 780,
     uirevision: str = "plot-camera",
     marker_size: int = 6,
 ) -> go.Figure:
     """Identity- or cluster-colored 3D scatter of books (spec §8.6)."""
-    mode = "markers+text" if show_labels else "markers"
+    # ``show_labels`` is folded into ``labels`` by callers; kept for API stability.
+    _ = show_labels
+    n = len(xs)
+    font_colors = list(label_colors) if label_colors else list(colors)
+    while len(font_colors) < n:
+        font_colors.append("#c8c8c8")
+
+    # Book names as scene annotations — stable size when pins change, unlike
+    # Scatter3d text which shrinks after the first pin under Plotly.react.
+    annotations: list[dict] = []
+    for i, text in enumerate(labels):
+        name = str(text).strip() if text else ""
+        if not name:
+            continue
+        annotations.append(
+            {
+                "x": xs[i],
+                "y": ys[i],
+                "z": zs[i],
+                "text": name,
+                "showarrow": False,
+                "xanchor": "center",
+                "yanchor": "bottom",
+                "yshift": 8,
+                "font": {
+                    "size": LABEL_FONT_SIZE,
+                    "color": font_colors[i],
+                },
+            }
+        )
+
     fig = go.Figure(
         data=[
             go.Scatter3d(
                 x=xs,
                 y=ys,
                 z=zs,
-                mode=mode,
-                text=labels,
+                mode="markers",
                 hovertext=hover_labels,
-                textposition="top center",
                 # A list per point avoids Plotly's typed-array encoding, which
                 # Reflex does not consistently deserialize in click payloads.
                 customdata=[[int(document_id)] for document_id in document_ids],
+                uid="books-scatter3d",
                 marker={
                     "size": marker_size,
                     "color": colors,
@@ -62,6 +99,7 @@ def make_3d_scatter(
             "yaxis_title": axis_titles[1],
             "zaxis_title": axis_titles[2],
             "aspectmode": "cube",
+            "annotations": annotations,
         },
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",

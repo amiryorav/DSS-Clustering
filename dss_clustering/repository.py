@@ -5,9 +5,16 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 import reflex as rx
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
-from dss_clustering.models import AnalysisPreset, ManualCluster, User
+from dss_clustering.models import (
+    AnalysisPreset,
+    Document,
+    ManualCluster,
+    SavedPlot,
+    User,
+)
 
 
 def _utcnow() -> datetime:
@@ -238,3 +245,119 @@ def delete_manual_cluster(user_id: int, cluster_id: int) -> bool:
         session.delete(cluster)
         session.commit()
         return True
+
+
+class DuplicateNameError(ValueError):
+    """A saved plot with this kind and name already exists."""
+
+
+SAVED_PLOT_KINDS = ("3d", "dendrogram")
+
+
+def _ensure_saved_plots_table(session) -> None:
+    """Create ``saved_plots`` on first use (older SQLite files lack it)."""
+    SavedPlot.__table__.create(bind=session.get_bind(), checkfirst=True)
+
+
+def save_plot(name: str, kind: str, config: dict, data: dict, n_items: int = 0) -> dict:
+    """Store a named plot snapshot. Refuses a name already used for this kind.
+
+    The ``saved_plots`` table is created on first use so databases loaded
+    before this feature existed keep working.
+    """
+    clean = (name or "").strip()
+    if not clean:
+        raise ValueError("A saved plot needs a name.")
+    if kind not in SAVED_PLOT_KINDS:
+        raise ValueError(f"Unknown plot kind: {kind}")
+    with rx.session() as session:
+        _ensure_saved_plots_table(session)
+        existing = session.exec(
+            select(SavedPlot)
+            .where(SavedPlot.kind == kind)
+            .where(SavedPlot.name == clean)
+        ).first()
+        if existing is not None:
+            raise DuplicateNameError(clean)
+        row = SavedPlot(
+            name=clean,
+            kind=kind,
+            n_items=int(n_items),
+            config=dict(config),
+            data=dict(data),
+        )
+        session.add(row)
+        try:
+            session.commit()
+        except IntegrityError as exc:
+            session.rollback()
+            raise DuplicateNameError(clean) from exc
+        session.refresh(row)
+        return {
+            "id": int(row.id or 0),
+            "name": row.name,
+            "kind": row.kind,
+            "n_items": int(row.n_items),
+            "created_at": _fmt(row.created_at),
+        }
+
+
+def list_saved_plots() -> list[dict]:
+    """Saved plots, newest first. Never loads the large ``config`` / ``data``."""
+    with rx.session() as session:
+        _ensure_saved_plots_table(session)
+        rows = session.exec(
+            select(
+                SavedPlot.id,
+                SavedPlot.name,
+                SavedPlot.kind,
+                SavedPlot.n_items,
+                SavedPlot.created_at,
+            ).order_by(SavedPlot.created_at.desc(), SavedPlot.id.desc())
+        ).all()
+    return [
+        {
+            "id": int(row[0]),
+            "name": row[1],
+            "kind": row[2],
+            "n_items": int(row[3] or 0),
+            "created_at": _fmt(row[4]),
+        }
+        for row in rows
+    ]
+
+
+def get_saved_plot(plot_id: int) -> dict | None:
+    """One saved plot with its ``config`` and ``data``, or None if it is gone."""
+    with rx.session() as session:
+        _ensure_saved_plots_table(session)
+        row = session.get(SavedPlot, int(plot_id))
+        if row is None:
+            return None
+        return {
+            "id": int(row.id or 0),
+            "name": row.name,
+            "kind": row.kind,
+            "n_items": int(row.n_items or 0),
+            "created_at": _fmt(row.created_at),
+            "config": dict(row.config or {}),
+            "data": dict(row.data or {}),
+        }
+
+
+def delete_saved_plot(plot_id: int) -> bool:
+    """Remove a saved plot. False when the id no longer exists."""
+    with rx.session() as session:
+        _ensure_saved_plots_table(session)
+        row = session.get(SavedPlot, int(plot_id))
+        if row is None:
+            return False
+        session.delete(row)
+        session.commit()
+        return True
+
+
+def existing_document_ids() -> set[int]:
+    """Ids of every book in the database, whatever the current catalog shows."""
+    with rx.session() as session:
+        return {int(i) for i in session.exec(select(Document.id)).all()}

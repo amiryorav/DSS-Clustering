@@ -30,6 +30,16 @@ Fill in `.env` from `.env.example`. `DATABASE_URL` must point at the Postgres da
 
 The app is then at http://localhost:3000/. Production mode does not hot-reload; stop the process and start it again after code changes.
 
+To use a local SQLite file instead of Postgres, load the pickle once, then start this process with that URL. `.env` is left unchanged, so a Cloud deploy still uses Postgres. The load step also applies full book/scroll names from `data/book_display_names.csv`; re-run `scripts/seed_display_names.py` against the SQLite URL to refresh names without reloading the corpus.
+
+```powershell
+.venv\Scripts\python.exe scripts\load_local_sqlite.py
+$env:DATABASE_URL = "sqlite:///data/local.sqlite"
+.venv\Scripts\reflex.exe run --env prod --single-port
+```
+
+The header shows "Local database" for that process. Omit the `DATABASE_URL` assignment to use the Postgres URL in `.env` again.
+
 ## Tests
 
 ```powershell

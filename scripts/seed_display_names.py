@@ -2,8 +2,12 @@
 Load human-readable book labels from data/book_display_names.csv into
 documents.display_name.
 
+Works with both Postgres and SQLite (any SQLAlchemy DATABASE_URL).
+
 Usage (from project root, venv active):
 
+    python scripts/seed_display_names.py
+    $env:DATABASE_URL = "sqlite:///data/local.sqlite"
     python scripts/seed_display_names.py
 
 The CSV is the editable source of truth: fix a name there and re-run.
@@ -19,9 +23,9 @@ import os
 import sys
 from pathlib import Path
 
-import psycopg2
 from dotenv import load_dotenv
-from psycopg2.extras import execute_values
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CSV = ROOT / "data" / "book_display_names.csv"
@@ -34,66 +38,79 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
-def main() -> None:
-    args = parse_args()
-    load_dotenv(ROOT / ".env", override=True)
-    db_url = args.db_url or os.getenv("DATABASE_URL")
-    if not db_url:
-        sys.exit("DATABASE_URL is not set")
-
-    if not args.csv.is_file():
-        sys.exit(f"CSV not found: {args.csv}")
-
-    with args.csv.open(encoding="utf-8-sig", newline="") as fh:
+def load_display_name_pairs(csv_path: Path) -> list[tuple[str, str]]:
+    """Read ``book,display_name`` rows from the CSV."""
+    if not csv_path.is_file():
+        sys.exit(f"CSV not found: {csv_path}")
+    with csv_path.open(encoding="utf-8-sig", newline="") as fh:
         reader = csv.DictReader(fh)
         if reader.fieldnames != ["book", "display_name"]:
             sys.exit(
                 f"Expected header 'book,display_name', got: {reader.fieldnames}"
             )
-        pairs = [
+        return [
             (row["book"].strip(), row["display_name"].strip())
             for row in reader
             if row.get("book", "").strip()
         ]
 
-    print(f"Loaded {len(pairs)} display names from {args.csv}")
 
-    conn = psycopg2.connect(
-        db_url,
-        sslmode="allow",
-        gssencmode="disable",
-        connect_timeout=30,
-    )
+def apply_display_names(
+    engine: Engine,
+    pairs: list[tuple[str, str]],
+) -> tuple[int, int, list[tuple[str, str]]]:
+    """Update ``documents.display_name`` from ``(book, display_name)`` pairs.
+
+    Returns ``(rows_matched, still_null, sample)``.
+    """
+    records = [{"book": book, "display_name": name} for book, name in pairs]
+    with engine.begin() as conn:
+        result = conn.execute(
+            text(
+                "UPDATE documents SET display_name = :display_name "
+                "WHERE book = :book"
+            ),
+            records,
+        )
+        updated = int(result.rowcount or 0)
+        (missing,) = conn.execute(
+            text("SELECT COUNT(*) FROM documents WHERE display_name IS NULL")
+        ).one()
+        sample = list(
+            conn.execute(
+                text(
+                    "SELECT book, display_name FROM documents "
+                    "WHERE display_name IS NOT NULL "
+                    "ORDER BY corpus, book LIMIT 5"
+                )
+            ).all()
+        )
+    return updated, int(missing), [(str(b), str(n)) for b, n in sample]
+
+
+def seed_display_names(
+    db_url: str,
+    csv_path: Path = DEFAULT_CSV,
+) -> tuple[int, int, list[tuple[str, str]]]:
+    """Load the CSV and apply it to the database at ``db_url``."""
+    pairs = load_display_name_pairs(csv_path)
+    print(f"Loaded {len(pairs)} display names from {csv_path}")
+    engine = create_engine(db_url)
     try:
-        with conn.cursor() as cur:
-            execute_values(
-                cur,
-                """
-                UPDATE documents AS d
-                SET display_name = v.display_name
-                FROM (VALUES %s) AS v(book, display_name)
-                WHERE d.book = v.book
-                """,
-                pairs,
-                page_size=500,
-            )
-            updated = cur.rowcount
-            cur.execute(
-                "SELECT COUNT(*) FROM documents WHERE display_name IS NULL"
-            )
-            (missing,) = cur.fetchone()
-            cur.execute(
-                """
-                SELECT book, display_name FROM documents
-                WHERE display_name IS NOT NULL
-                ORDER BY corpus, book LIMIT 5
-                """
-            )
-            sample = cur.fetchall()
-        conn.commit()
+        return apply_display_names(engine, pairs)
     finally:
-        conn.close()
+        engine.dispose()
 
+
+def main() -> None:
+    args = parse_args()
+    # Keep an already-set DATABASE_URL (e.g. sqlite for local) over .env Postgres.
+    load_dotenv(ROOT / ".env", override=False)
+    db_url = args.db_url or os.getenv("DATABASE_URL")
+    if not db_url:
+        sys.exit("DATABASE_URL is not set")
+
+    updated, missing, sample = seed_display_names(db_url, args.csv)
     print(f"Rows updated: {updated}")
     print(f"Documents still without a display name: {missing}")
     print("Sample:")

@@ -163,3 +163,68 @@ def test_clearing_overrides_restores_cluster_and_identity_defaults():
     assert all(row["has_override"] is False for row in cluster["book_rows"])
     assert [row["color"] for row in identity["book_rows"]] == ["#4169E1", "#228B22"]
     assert all(row["has_override"] is False for row in identity["book_rows"])
+
+
+def _label_series(*, labeled, all_labels, color_override=None):
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from dss_clustering.states.plot_state import PlotState
+
+    state = SimpleNamespace(hidden_document_ids=[], labeled_document_ids=[])
+    data = SimpleNamespace(
+        document_books={"1": "A", "2": "B"},
+        document_labels={"1": "Book A", "2": "Book B"},
+        document_corpus={"1": "dss", "2": "dss"},
+        document_color_override=color_override or {},
+        document_cluster_color_override={},
+        corpus_default_color={"dss": "#4169E1"},
+    )
+    return PlotState._point_series(
+        state,
+        np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]]),
+        [1, 2],
+        data=data,
+        cluster_of={},
+        cluster_color={},
+        use_cluster=False,
+        labeled=labeled,
+        all_labels=all_labels,
+    )
+
+
+def test_pinned_label_shows_only_that_book_when_labels_are_hidden():
+    series = _label_series(labeled={"2"}, all_labels=False)
+
+    assert series["labels"] == ["", "B"]
+    by_id = {row["id"]: row for row in series["book_rows"]}
+    assert by_id[1]["has_label"] is False
+    assert by_id[2]["has_label"] is True
+
+
+def test_short_labels_show_every_book_and_keep_pins():
+    series = _label_series(labeled={"2"}, all_labels=True)
+
+    assert series["labels"] == ["A", "B"]
+    by_id = {row["id"]: row for row in series["book_rows"]}
+    assert by_id[2]["has_label"] is True
+
+
+def test_no_pins_and_hidden_labels_gives_empty_text():
+    series = _label_series(labeled=set(), all_labels=False)
+
+    assert series["labels"] == ["", ""]
+
+
+def test_label_text_always_matches_the_point_color():
+    series = _label_series(
+        labeled={"2"},
+        all_labels=True,
+        color_override={"2": "#D62728"},
+    )
+
+    # Same list the points use: corpus default for book 1, the hand-picked
+    # color for book 2.
+    assert series["colors"] == ["#4169E1", "#D62728"]
+    assert series["label_colors"] == series["colors"]

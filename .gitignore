@@ -2,6 +2,8 @@
 .venv
 .env
 *.db
+data/*.sqlite
+data/*.sqlite-*
 *.pkl
 assets/external/
 *.py[cod]

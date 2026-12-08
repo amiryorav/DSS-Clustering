@@ -7,6 +7,12 @@ import reflex as rx
 from dss_clustering.colors import COLOR_PALETTE
 from dss_clustering.components.export_bar import plot_export_bar
 from dss_clustering.components.help import tip_button
+from dss_clustering.components.plot_legend import plot_legend
+from dss_clustering.components.save_plot import (
+    save_plot_controls,
+    save_plot_grid_hint,
+)
+from dss_clustering.components.section import fold_panel
 from dss_clustering.states.export_state import ExportState
 from dss_clustering.states.plot_state import (
     COLOR_CLUSTER,
@@ -210,11 +216,7 @@ def _palette_picker(current_color, document_id) -> rx.Component:
                 ),
                 rx.popover.close(
                     rx.button(
-                        rx.cond(
-                            PlotState.color_mode == COLOR_CLUSTER,
-                            "Reset to cluster color",
-                            "Reset to corpus default",
-                        ),
+                        "Original",
                         size="1",
                         variant="soft",
                         on_click=PlotState.clear_book_color(document_id),
@@ -225,6 +227,89 @@ def _palette_picker(current_color, document_id) -> rx.Component:
             ),
             width="auto",
         ),
+    )
+
+
+def _click_color_picker() -> rx.Component:
+    """Docked palette opened by clicking a 3D point or dendrogram leaf."""
+    return rx.cond(
+        PlotState.color_picker_open,
+        rx.box(
+            rx.vstack(
+                rx.hstack(
+                    rx.box(
+                        width="1rem",
+                        height="1rem",
+                        border_radius="sm",
+                        background=PlotState.color_target_color,
+                        border="1px solid var(--gray-a8)",
+                    ),
+                    rx.text(
+                        "Color for " + PlotState.color_target_label,
+                        size="2",
+                        weight="bold",
+                    ),
+                    rx.spacer(),
+                    rx.button(
+                        "Close",
+                        size="1",
+                        variant="ghost",
+                        on_click=PlotState.close_color_picker,
+                    ),
+                    width="100%",
+                    align="center",
+                ),
+                rx.grid(
+                    *[
+                        rx.button(
+                            aria_label=f"Select {color}",
+                            title=color,
+                            width="1.5rem",
+                            height="1.5rem",
+                            min_width="0",
+                            padding="0",
+                            border_radius="sm",
+                            background=color,
+                            on_click=PlotState.set_book_color(
+                                PlotState.color_target_id, color
+                            ),
+                        )
+                        for color in COLOR_PALETTE
+                    ],
+                    columns="5",
+                    spacing="1",
+                ),
+                rx.button(
+                    "Original",
+                    size="1",
+                    variant="soft",
+                    on_click=PlotState.clear_book_color(PlotState.color_target_id),
+                ),
+                spacing="2",
+                align="start",
+            ),
+            width="100%",
+            max_width="1100px",
+            padding="0.75rem",
+            border="1px solid var(--accent-a7)",
+            border_radius="md",
+            background="var(--accent-a2)",
+        ),
+    )
+
+
+def _label_toggle(has_label, document_id) -> rx.Component:
+    """Show or hide this one book's name on the map (drawn in its point color)."""
+    return rx.button(
+        "Label",
+        aria_label="Show label on map",
+        title="Show this book's name on the map, in its point color (labels redraw only)",
+        variant=rx.cond(has_label, "solid", "outline"),
+        size="1",
+        height="1.7rem",
+        padding_x="0.4rem",
+        padding_y="0.15rem",
+        on_click=PlotState.toggle_book_label(document_id),
     )
 
 
@@ -268,6 +353,7 @@ def _book_row(book) -> rx.Component:
             white_space="nowrap",
             flex="1",
         ),
+        _label_toggle(book["has_label"], book["id"]),
         _palette_picker(book["color"], book["id"]),
         spacing="2",
         align="center",
@@ -329,6 +415,114 @@ def plot_advanced() -> rx.Component:
                 align="center",
             ),
         ),
+    )
+
+
+def _book_coloring_body() -> rx.Component:
+    """Corpus/book visibility, labels, and color swatches for the 3D plot."""
+    return rx.vstack(
+        rx.cond(
+            PlotState.color_mode == COLOR_CLUSTER,
+            rx.text(
+                "Cluster colors come from the current dendrogram cut. "
+                "Click a point or leaf, or use a swatch here, to change "
+                "a book; Original restores that book's cluster color. "
+                "Reset colors to default clears every hand-picked color. "
+                "With Hide labels on, the Label button shows one book's "
+                "name in its point color.",
+                size="2",
+                color="gray",
+            ),
+            rx.text(
+                "Show or hide whole corpora and individual books. "
+                "Click a point or leaf, or use a swatch here, to change "
+                "a book's color; Original restores the corpus default. "
+                "Reset colors to default clears every hand-picked color. "
+                "With Hide labels on, the Label button shows one book's "
+                "name in its point color.",
+                size="2",
+                color="gray",
+            ),
+        ),
+        rx.hstack(
+            rx.foreach(PlotState.plot_corpora, _corpus_toggle_row),
+            spacing="4",
+            flex_wrap="wrap",
+            align="center",
+            width="100%",
+        ),
+        rx.hstack(
+            rx.text("Books on plot", size="2", weight="bold"),
+            rx.input(
+                placeholder="Search books on plot...",
+                value=PlotState.book_search,
+                on_change=PlotState.set_book_search,
+                size="1",
+                max_width="16rem",
+                width="100%",
+            ),
+            rx.text(
+                PlotState.filtered_plot_books.length().to(str)
+                + " / "
+                + PlotState.plot_books.length().to(str),
+                size="1",
+                color="gray",
+                white_space="nowrap",
+            ),
+            rx.spacer(),
+            tip_button(
+                "Show matching",
+                "Make search-matching books visible on the plot",
+                size="1",
+                variant="soft",
+                on_click=PlotState.show_matching_books,
+            ),
+            tip_button(
+                "Hide matching",
+                "Hide search-matching books from the plot",
+                size="1",
+                variant="soft",
+                on_click=PlotState.hide_matching_books,
+            ),
+            tip_button(
+                "Show all",
+                "Show every book on the plot again",
+                size="1",
+                variant="soft",
+                on_click=PlotState.show_all_books,
+            ),
+            tip_button(
+                "Reset colors to default",
+                "Clear every hand-picked color and restore dendrogram cluster or corpus/identity colors.",
+                size="1",
+                variant="soft",
+                on_click=PlotState.clear_all_book_colors,
+            ),
+            tip_button(
+                "Clear book labels",
+                "Switch off every single-book label. With Hide labels on, no names show on the map.",
+                size="1",
+                variant="soft",
+                on_click=PlotState.clear_book_labels,
+            ),
+            width="100%",
+            align="center",
+            spacing="2",
+            flex_wrap="wrap",
+        ),
+        rx.vstack(
+            rx.foreach(PlotState.filtered_plot_books, _book_row),
+            spacing="1",
+            width="100%",
+            max_height="14rem",
+            overflow_y="auto",
+            border="1px solid var(--gray-a6)",
+            border_radius="md",
+            padding="0.5rem",
+        ),
+        width="100%",
+        spacing="2",
+        align="start",
     )
 
 
@@ -399,6 +593,7 @@ def plot_step() -> rx.Component:
                             size="1",
                             color="gray",
                         ),
+                        save_plot_grid_hint(),
                         spacing="2",
                         align="center",
                         flex_wrap="wrap",
@@ -516,111 +711,37 @@ def plot_step() -> rx.Component:
                         padding="0.5rem",
                         overflow="hidden",
                     ),
-                    width="100%",
-                    spacing="2",
-                    align="center",
-                ),
-            ),
-        ),
-        rx.cond(
-            PlotState.plot_books.length() > 0,
-            rx.vstack(
-                rx.vstack(
-                    rx.heading("Book coloring", size="5", weight="bold"),
-                    rx.cond(
-                        PlotState.color_mode == COLOR_CLUSTER,
-                        rx.text(
-                            "Cluster colors come from the current dendrogram cut. "
-                            "Change any book by hand afterward; Reset restores "
-                            "that book's cluster color. Reset colors to default "
-                            "clears every hand-picked color.",
-                            size="2",
-                            color="gray",
+                    _click_color_picker(),
+                    rx.box(
+                        fold_panel(
+                            "Legend",
+                            plot_legend(PlotState.legend_rows),
+                            value="legend",
                         ),
-                        rx.text(
-                            "Show or hide whole corpora and individual books, and "
-                            "give any book its own color on the map. Reset colors "
-                            "to default clears every hand-picked color.",
-                            size="2",
-                            color="gray",
-                        ),
-                    ),
-                    spacing="1",
-                    align="start",
-                    width="100%",
-                    padding_top="1rem",
-                ),
-                rx.hstack(
-                    rx.foreach(PlotState.plot_corpora, _corpus_toggle_row),
-                    spacing="4",
-                    flex_wrap="wrap",
-                    align="center",
-                    width="100%",
-                ),
-                rx.hstack(
-                    rx.text("Books on plot", size="2", weight="bold"),
-                    rx.input(
-                        placeholder="Search books on plot...",
-                        value=PlotState.book_search,
-                        on_change=PlotState.set_book_search,
-                        size="1",
-                        max_width="16rem",
                         width="100%",
+                        max_width="1100px",
                     ),
-                    rx.text(
-                        PlotState.filtered_plot_books.length().to(str)
-                        + " / "
-                        + PlotState.plot_books.length().to(str),
-                        size="1",
-                        color="gray",
-                        white_space="nowrap",
+                    rx.cond(
+                        PlotState.plot_books.length() > 0,
+                        rx.box(
+                            fold_panel(
+                                "Custom coloring",
+                                _book_coloring_body(),
+                                value="custom-coloring",
+                            ),
+                            width="100%",
+                            max_width="1100px",
+                        ),
                     ),
-                    rx.spacer(),
-                    tip_button(
-                        "Show matching",
-                        "Make search-matching books visible on the plot",
-                        size="1",
-                        variant="soft",
-                        on_click=PlotState.show_matching_books,
-                    ),
-                    tip_button(
-                        "Hide matching",
-                        "Hide search-matching books from the plot",
-                        size="1",
-                        variant="soft",
-                        on_click=PlotState.hide_matching_books,
-                    ),
-                    tip_button(
-                        "Show all",
-                        "Show every book on the plot again",
-                        size="1",
-                        variant="soft",
-                        on_click=PlotState.show_all_books,
-                    ),
-                    tip_button(
-                        "Reset colors to default",
-                        "Clear every hand-picked color and restore dendrogram cluster or corpus/identity colors.",
-                        size="1",
-                        variant="soft",
-                        on_click=PlotState.clear_all_book_colors,
+                    rx.box(
+                        save_plot_controls("3d"),
+                        width="100%",
+                        max_width="1100px",
                     ),
                     width="100%",
-                    align="center",
                     spacing="2",
-                    flex_wrap="wrap",
+                    align="center",
                 ),
-                rx.vstack(
-                    rx.foreach(PlotState.filtered_plot_books, _book_row),
-                    spacing="1",
-                    width="100%",
-                    max_height="14rem",
-                    overflow_y="auto",
-                    border="1px solid var(--gray-a6)",
-                    border_radius="md",
-                    padding="0.5rem",
-                ),
-                width="100%",
-                spacing="2",
             ),
         ),
         spacing="4",

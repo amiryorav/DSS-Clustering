@@ -49,7 +49,7 @@ class ManualClusterState(rx.State):
     distinctive_rows: list[dict] = []
     gap_rows: list[dict] = []
     status_message: str = (
-        "Start selecting, then click books on the 3D plot or dendrogram."
+        "Click Start selecting, then click books on the 3D plot or dendrogram."
     )
 
     @rx.var(cache=True)
@@ -161,9 +161,8 @@ class ManualClusterState(rx.State):
     def toggle_document(self, document_id: int):
         """Add/remove a book while picking (called from plot/dendrogram clicks)."""
         if not self.picking:
-            # Direct plot selection starts a fresh group on the first click.
-            self.picking = True
-            self.picked_document_ids = []
+            # Plot clicks open the color picker unless Start selecting is active.
+            return
         if document_id in self.picked_document_ids:
             self.picked_document_ids = [
                 i for i in self.picked_document_ids if i != document_id

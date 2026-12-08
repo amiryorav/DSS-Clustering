@@ -11,6 +11,12 @@ import reflex as rx
 from plotly.graph_objects import Figure
 
 from dss_clustering.colors import resolve_book_color
+from dss_clustering.pipeline.plot_legend import (
+    build_legend_model,
+    legend_display_rows,
+    legend_export_payload,
+)
+from dss_clustering.pipeline.plot_snapshot import KIND_3D, build_3d_data
 from dss_clustering.pipeline.plotting import make_3d_scatter
 from dss_clustering.pipeline.runtime import (
     VizEmbeddingBundle,
@@ -29,6 +35,7 @@ from dss_clustering.states.busy_state import BusyState
 from dss_clustering.states.data_state import (
     CORPUS_LABELS,
     CORPUS_ORDER,
+    DEFAULT_CORPUS_COLORS,
     FALLBACK_COLOR,
     DataState,
 )
@@ -141,6 +148,8 @@ class PlotState(rx.State):
     dim_y: int = DEFAULT_SVD_DIMS[1]
     dim_z: int = DEFAULT_SVD_DIMS[2]
     label_mode: str = LABEL_HIDDEN
+    # Books whose name stays on the map while "Hide labels" is selected.
+    labeled_document_ids: list[str] = []
     hidden_document_ids: list[str] = []
     visible_document_ids: list[int] = []
     plot_books: list[dict] = []
@@ -158,6 +167,14 @@ class PlotState(rx.State):
     has_figure: bool = False
     status_message: str = "Run SVD to generate the 3D plot."
     max_dim_index: int = 0
+    # Live HTML / export legend from the colors actually drawn.
+    legend_sections: list[dict] = []
+    legend_rows: list[dict] = []
+    # Click-to-color target (shared by 3D and dendrogram).
+    color_picker_open: bool = False
+    color_target_id: int = 0
+    color_target_label: str = ""
+    color_target_color: str = FALLBACK_COLOR
 
     # 2×2 comparison grid: PCA, SVD 1-2-3, UMAP, t-SNE.
     show_grid: bool = False
@@ -182,6 +199,9 @@ class PlotState(rx.State):
     # books) can redraw all four panels without fitting UMAP/t-SNE again.
     _grid_sources: dict = {}
     _grid_notes: list[str] = []
+    # Backend-only copy of the single view's coordinates, kept for saving the
+    # plot. Only the single view fills it.
+    _last_plot: dict = {}
 
     # Button-driven camera per panel, in degrees / eye distance.
     panel_azimuth: dict[str, float] = {p: DEFAULT_AZIMUTH for p in ALL_PANELS}
@@ -262,10 +282,15 @@ class PlotState(rx.State):
 
     @rx.event
     def set_color_mode(self, mode: str | list[str]):
+        from dss_clustering.states.dendrogram_state import DendrogramState
+
         value = mode[0] if isinstance(mode, list) else mode
         if value in (COLOR_IDENTITY, COLOR_CLUSTER):
             self.color_mode = value
-            return PlotState.refresh_visible_plots
+            return [
+                PlotState.refresh_visible_plots,
+                DendrogramState.refresh_colors,
+            ]
 
     @rx.event
     def set_dim_x(self, value: str):
@@ -343,8 +368,8 @@ class PlotState(rx.State):
                 busy.end()
 
     @rx.event
-    def on_point_click(self, event_data):
-        """Start a new manual group if needed, then toggle the clicked book."""
+    async def on_point_click(self, event_data):
+        """Pick into a manual group while selecting; otherwise open the color picker."""
         from dss_clustering.pipeline.clicks import (
             extract_clicked_document_id,
             extract_clicked_point_number,
@@ -360,10 +385,55 @@ class PlotState(rx.State):
                 doc_id = self.visible_document_ids[point_number]
         if doc_id is None:
             return
-        # Return a normal cross-state event instead of mutating another state
-        # through async get_state; the latter can produce an invalid frontend
-        # callback after Plotly emits a click.
-        return ManualClusterState.toggle_document(doc_id)
+        manual = await self.get_state(ManualClusterState)
+        if manual.picking:
+            return ManualClusterState.toggle_document(doc_id)
+        return PlotState.open_color_picker(doc_id)
+
+    @rx.event
+    async def open_color_picker(self, document_id: int):
+        """Show the palette for one book (from a plot click or the book list)."""
+        from dss_clustering.states.dendrogram_state import DendrogramState
+
+        data = await self.get_state(DataState)
+        dendro = await self.get_state(DendrogramState)
+        dendro.cluster_color_picker_open = False
+        key = str(document_id)
+        row = next((b for b in self.plot_books if int(b["id"]) == int(document_id)), None)
+        if row is not None:
+            self.color_target_id = int(document_id)
+            self.color_target_label = str(row["short"])
+            self.color_target_color = str(row["color"])
+            self.color_picker_open = True
+            return
+        short = data.document_books.get(key) or data.document_labels.get(key, key)
+        corpus = data.document_corpus.get(key, "")
+        self.color_target_id = int(document_id)
+        self.color_target_label = str(short)
+        self.color_target_color = str(
+            data.document_color_override.get(key)
+            or data.document_cluster_color_override.get(key)
+            or data.corpus_default_color.get(corpus, FALLBACK_COLOR)
+        )
+        self.color_picker_open = True
+
+    @rx.event
+    def close_color_picker(self):
+        self.color_picker_open = False
+
+    @rx.event
+    def export_image(self, fmt: str):
+        """Download the on-screen 3D view as PNG/PDF with the legend baked in."""
+        from dss_clustering.export.plotly_client import export_plot_script
+
+        return rx.call_script(
+            export_plot_script(
+                plot_root_id(PANEL_SINGLE),
+                fmt,
+                _EXPORT_STEM.get(PANEL_SINGLE, "plot"),
+                legend_export_payload(self.legend_sections),
+            )
+        )
 
     @rx.event
     def toggle_book_visibility(self, document_id: int):
@@ -374,6 +444,22 @@ class PlotState(rx.State):
             ]
         else:
             self.hidden_document_ids = [*self.hidden_document_ids, key]
+        return PlotState.refresh_visible_plots
+
+    @rx.event
+    def toggle_book_label(self, document_id: int):
+        key = str(document_id)
+        if key in self.labeled_document_ids:
+            self.labeled_document_ids = [
+                k for k in self.labeled_document_ids if k != key
+            ]
+        else:
+            self.labeled_document_ids = [*self.labeled_document_ids, key]
+        return PlotState.refresh_visible_plots
+
+    @rx.event
+    def clear_book_labels(self):
+        self.labeled_document_ids = []
         return PlotState.refresh_visible_plots
 
     @rx.event
@@ -429,12 +515,13 @@ class PlotState(rx.State):
                 **data.document_cluster_color_override,
                 key: color,
             }
-            return PlotState.refresh_visible_plots
-        data.document_color_override = {
-            **data.document_color_override,
-            key: color,
-        }
-        return self._identity_color_changed()
+        else:
+            data.document_color_override = {
+                **data.document_color_override,
+                key: color,
+            }
+        self.color_target_color = color
+        return self._colors_changed()
 
     @rx.event
     async def clear_book_color(self, document_id: int):
@@ -444,11 +531,30 @@ class PlotState(rx.State):
             overrides = dict(data.document_cluster_color_override)
             overrides.pop(key, None)
             data.document_cluster_color_override = overrides
-            return PlotState.refresh_visible_plots
-        overrides = dict(data.document_color_override)
-        overrides.pop(key, None)
-        data.document_color_override = overrides
-        return self._identity_color_changed()
+        else:
+            overrides = dict(data.document_color_override)
+            overrides.pop(key, None)
+            data.document_color_override = overrides
+        return self._colors_changed()
+
+    @rx.event
+    async def reset_customizations(self):
+        """Back to default colors and no pinned labels before a fresh run.
+
+        Used by the manual "Run the analysis" button only. Loading a saved plot
+        sets its own colors and labels first and must not pass through here.
+        """
+        from dss_clustering.states.dendrogram_state import DendrogramState
+
+        data = await self.get_state(DataState)
+        data.document_color_override = {}
+        data.document_cluster_color_override = {}
+        data.corpus_default_color = dict(DEFAULT_CORPUS_COLORS)
+        self.labeled_document_ids = []
+        self.color_picker_open = False
+        dendro = await self.get_state(DendrogramState)
+        dendro._clear_cluster_customizations()
+        dendro.cluster_label_mode = "hidden"
 
     @rx.event
     async def clear_all_book_colors(self):
@@ -456,15 +562,60 @@ class PlotState(rx.State):
         data = await self.get_state(DataState)
         if await self._uses_cluster_colors():
             data.document_cluster_color_override = {}
-            return PlotState.refresh_visible_plots
-        data.document_color_override = {}
-        return self._identity_color_changed()
+        else:
+            data.document_color_override = {}
+        return self._colors_changed()
 
-    def _identity_color_changed(self):
-        """Identity colors feed both the 3D plot and the dendrogram leaves."""
+    def _colors_changed(self):
+        """Hand-picked colors feed both the 3D plot and the dendrogram leaves."""
         from dss_clustering.states.dendrogram_state import DendrogramState
 
         return [PlotState.refresh_visible_plots, DendrogramState.refresh_colors]
+
+    def _legend_from_series(
+        self,
+        book_rows: list[dict],
+        *,
+        data,
+        cluster_of: dict,
+        use_cluster: bool,
+    ) -> list[dict]:
+        """Legend sections for the live single 3D plot."""
+        points = []
+        for row in book_rows:
+            if not row.get("visible", True):
+                continue
+            key = str(row["id"])
+            points.append(
+                {
+                    "id": int(row["id"]),
+                    "book": row["short"],
+                    "corpus": row.get("corpus", ""),
+                    "color": row["color"],
+                    "cluster": cluster_of.get(key),
+                    "visible": True,
+                    "label_shown": bool(row.get("has_label")),
+                }
+            )
+        return build_legend_model(
+            [
+                {
+                    "tag": "A",
+                    "kind": KIND_3D,
+                    "config": {
+                        "plot": {
+                            "color_mode": COLOR_CLUSTER if use_cluster else COLOR_IDENTITY,
+                            "corpus_default_color": dict(data.corpus_default_color),
+                            "document_color_override": dict(data.document_color_override),
+                            "document_cluster_color_override": dict(
+                                data.document_cluster_color_override
+                            ),
+                        }
+                    },
+                    "data": {"points": points},
+                }
+            ]
+        )
 
     @rx.event
     async def refresh_visible_plots(self):
@@ -905,6 +1056,7 @@ class PlotState(rx.State):
             "notes": list(self._grid_notes),
             "color_mode": self.color_mode,
             "label_mode": self.label_mode,
+            "labeled": set(self.labeled_document_ids),
             "hidden": set(self.hidden_document_ids),
             "data": SimpleNamespace(
                 document_books=dict(data.document_books),
@@ -944,6 +1096,8 @@ class PlotState(rx.State):
                 cluster_color=ctx["cluster_color"],
                 use_cluster=use_cluster,
                 hidden=ctx["hidden"],
+                labeled=ctx["labeled"],
+                all_labels=show_labels,
             )
             if not series["visible_ids"]:
                 continue
@@ -957,6 +1111,7 @@ class PlotState(rx.State):
                 document_ids=series["visible_ids"],
                 axis_titles=source["titles"],
                 show_labels=show_labels,
+                label_colors=series["label_colors"],
                 height=GRID_PANEL_HEIGHT,
                 uirevision=ctx["uirevisions"].get(panel, panel),
                 marker_size=4,
@@ -995,6 +1150,51 @@ class PlotState(rx.State):
         self.has_grid = payload["built"] > 0
         self.status_message = payload["status"]
 
+    async def snapshot_3d(self) -> tuple[dict, dict, int] | None:
+        """Plot settings and every point of the single view, for saving.
+
+        Returns ``(plot_settings, data, n_points)``, or ``None`` when there is
+        no single-view plot to save.
+        """
+        if self.show_grid or not self.has_figure or not self._last_plot:
+            return None
+        from dss_clustering.states.dendrogram_state import DendrogramState
+
+        data = await self.get_state(DataState)
+        dendro = await self.get_state(DendrogramState)
+        cluster_of, _ = await self._cluster_colors()
+        last = self._last_plot
+        points = build_3d_data(
+            coords=last["coords"],
+            doc_ids=last["doc_ids"],
+            book_rows=list(self.plot_books),
+            cluster_of=cluster_of,
+            all_labels=self.label_mode == LABEL_SHORT,
+            axis_titles=last["axis_titles"],
+            method_note=last["method_note"],
+        )
+        plot = {
+            "method": self.method,
+            "dim_x": int(self.dim_x),
+            "dim_y": int(self.dim_y),
+            "dim_z": int(self.dim_z),
+            "umap_n_neighbors": int(self.umap_n_neighbors),
+            "umap_min_dist": float(self.umap_min_dist),
+            "tsne_perplexity": float(self.tsne_perplexity),
+            "color_mode": self.color_mode,
+            "label_mode": self.label_mode,
+            "labeled_document_ids": list(self.labeled_document_ids),
+            "hidden_document_ids": list(self.hidden_document_ids),
+            "camera": dict(self.camera or self._camera_for(PANEL_SINGLE)),
+            "mark_ward_artifacts": bool(dendro.mark_ward_artifacts),
+            "corpus_default_color": dict(data.corpus_default_color),
+            "document_color_override": dict(data.document_color_override),
+            "document_cluster_color_override": dict(
+                data.document_cluster_color_override
+            ),
+        }
+        return plot, points, len(points["points"])
+
     async def _cluster_colors(self) -> tuple[dict, dict]:
         """Current dendrogram cut colors, or empty when there is no tree."""
         try:
@@ -1017,9 +1217,21 @@ class PlotState(rx.State):
         cluster_color: dict,
         use_cluster: bool,
         hidden: set | None = None,
+        labeled: set | None = None,
+        all_labels: bool = False,
     ) -> dict:
-        """Per-point arrays for one projection, honouring hidden books."""
+        """Per-point arrays for one projection, honouring hidden books.
+
+        ``labels`` holds the short name only for books that should show one:
+        every book when ``all_labels`` is set, otherwise just the books in
+        ``labeled``. The rest get empty text.
+        """
         hidden_ids = set(self.hidden_document_ids) if hidden is None else hidden
+        labeled_ids = (
+            set(getattr(self, "labeled_document_ids", []) or [])
+            if labeled is None
+            else labeled
+        )
         identity_overrides = dict(getattr(data, "document_color_override", {}) or {})
         cluster_overrides = dict(
             getattr(data, "document_cluster_color_override", {}) or {}
@@ -1049,6 +1261,7 @@ class PlotState(rx.State):
                 use_cluster=use_cluster,
             )
             visible = key not in hidden_ids
+            has_label = key in labeled_ids
             book_rows.append(
                 {
                     "id": doc_id,
@@ -1057,6 +1270,7 @@ class PlotState(rx.State):
                     "corpus": corpus,
                     "color": color,
                     "visible": visible,
+                    "has_label": has_label,
                     "has_override": (
                         key in cluster_overrides
                         if use_cluster
@@ -1069,7 +1283,7 @@ class PlotState(rx.State):
             xs.append(float(coords[i, 0]))
             ys.append(float(coords[i, 1]))
             zs.append(float(coords[i, 2]) if coords.shape[1] > 2 else 0.0)
-            labels.append(short)
+            labels.append(short if all_labels or has_label else "")
             hovers.append(full)
             colors.append(color)
             visible_ids.append(doc_id)
@@ -1080,6 +1294,8 @@ class PlotState(rx.State):
             "ys": ys,
             "zs": zs,
             "labels": labels,
+            # A name is always drawn in its point's color.
+            "label_colors": colors,
             "hovers": hovers,
             "colors": colors,
             "visible_ids": visible_ids,
@@ -1193,6 +1409,8 @@ class PlotState(rx.State):
             self.figure = Figure()
             self.plot_books = []
             self.visible_document_ids = []
+            self.legend_sections = []
+            self.legend_rows = []
             self.status_message = "Run SVD to generate the 3D plot."
             return
 
@@ -1204,6 +1422,8 @@ class PlotState(rx.State):
             self.is_fitting_viz = False
             self.has_figure = False
             self.figure = Figure()
+            self.legend_sections = []
+            self.legend_rows = []
             self.status_message = f"Plot failed: {exc}"
             return
 
@@ -1212,8 +1432,17 @@ class PlotState(rx.State):
             self.figure = Figure()
             self.plot_books = []
             self.visible_document_ids = []
+            self.legend_sections = []
+            self.legend_rows = []
             self.status_message = method_note or "Cannot build plot."
             return
+
+        self._last_plot = {
+            "coords": [[float(v) for v in row] for row in coords],
+            "doc_ids": [int(i) for i in doc_ids],
+            "axis_titles": list(axis_titles or ("X", "Y", "Z")),
+            "method_note": method_note or "",
+        }
 
         show_labels = self.label_mode == LABEL_SHORT
         use_cluster = self.color_mode == COLOR_CLUSTER and bool(cluster_of)
@@ -1224,6 +1453,7 @@ class PlotState(rx.State):
             cluster_of=cluster_of,
             cluster_color=cluster_color,
             use_cluster=use_cluster,
+            all_labels=show_labels,
         )
         xs = series["xs"]
         ys = series["ys"]
@@ -1240,10 +1470,20 @@ class PlotState(rx.State):
             self.has_figure = False
             self.figure = Figure()
             self.visible_document_ids = []
+            self.legend_sections = []
+            self.legend_rows = []
             self.status_message = (
                 "All books are hidden — show at least one book to plot."
             )
             return
+
+        self.legend_sections = self._legend_from_series(
+            series["book_rows"],
+            data=data,
+            cluster_of=cluster_of,
+            use_cluster=use_cluster,
+        )
+        self.legend_rows = legend_display_rows(self.legend_sections)
 
         try:
             figure = make_3d_scatter(
@@ -1256,6 +1496,7 @@ class PlotState(rx.State):
                 document_ids=visible_ids,
                 axis_titles=axis_titles or ("X", "Y", "Z"),
                 show_labels=show_labels,
+                label_colors=series["label_colors"],
                 uirevision=self._uirevision(PANEL_SINGLE),
             )
             if self.camera:
@@ -1264,13 +1505,32 @@ class PlotState(rx.State):
                 figure.update_layout(scene_camera=self._camera_for(PANEL_SINGLE))
             self.figure = figure
             self.has_figure = True
-            label_note = "short labels" if show_labels else "labels hidden"
+            pinned = len(self.labeled_document_ids)
+            if show_labels:
+                label_note = "short labels"
+            elif pinned:
+                label_note = f"labels hidden except {pinned}"
+            else:
+                label_note = "labels hidden"
             color_note = "cluster colors" if use_cluster else "identity colors"
             self.status_message = (
                 f"{method_note}: {len(visible_ids)}/{len(doc_ids)} books "
                 f"({label_note}, {color_note})."
             )
+            if self.color_picker_open and self.color_target_id:
+                row = next(
+                    (
+                        b
+                        for b in self.plot_books
+                        if int(b["id"]) == int(self.color_target_id)
+                    ),
+                    None,
+                )
+                if row is not None:
+                    self.color_target_color = str(row["color"])
         except Exception as exc:  # noqa: BLE001
             self.has_figure = False
             self.figure = Figure()
+            self.legend_sections = []
+            self.legend_rows = []
             self.status_message = f"Plot failed: {exc}"

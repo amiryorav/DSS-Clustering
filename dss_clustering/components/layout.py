@@ -5,10 +5,15 @@ from __future__ import annotations
 import reflex as rx
 
 from dss_clustering.components.busy import busy_overlay
+from dss_clustering.components.saved_plots_manager import (
+    saved_plots_button,
+    saved_plots_dialog,
+)
 from dss_clustering.components.google_signin import (
     google_provider,
     google_signin_button,
 )
+from dss_clustering.database_url import using_local_sqlite
 from dss_clustering.states.auth_state import AuthState
 from dss_clustering.states.nav_state import TAB_HELP, NavState
 from dss_clustering.styles import (
@@ -65,6 +70,13 @@ def _auth_chip() -> rx.Component:
     )
 
 
+def _local_db_mark() -> rx.Component:
+    """Present only when this process was started on the SQLite file."""
+    if not using_local_sqlite():
+        return rx.fragment()
+    return rx.badge("Local database", variant="soft", color_scheme="amber", size="1")
+
+
 def app_header() -> rx.Component:
     return rx.box(
         rx.hstack(
@@ -76,6 +88,8 @@ def app_header() -> rx.Component:
             ),
             rx.spacer(),
             rx.hstack(
+                _local_db_mark(),
+                saved_plots_button(),
                 rx.color_mode.button(size="1", variant="ghost"),
                 _auth_chip(),
                 _help_toggle(),
@@ -138,7 +152,7 @@ _RESEARCH_PEOPLE = (
         "PhD student",
         "Amir Yorav",
         "https://github.com/amiryorav/",
-        "/people/amir.png",
+        "/people/amir.jpg",
     ),
 )
 
@@ -212,6 +226,7 @@ def page_shell(body: rx.Component) -> rx.Component:
 def _page_body(body: rx.Component) -> rx.Component:
     return rx.vstack(
         busy_overlay(),
+        saved_plots_dialog(),
         app_header(),
         rx.box(
             body,

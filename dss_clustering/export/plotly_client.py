@@ -7,7 +7,7 @@ import json
 # Plotly.toImage runs in the page. 3D PDF is a JPEG wrapped in a one-page PDF
 # because plotly.js cannot export gl3d to PDF. 2D (dendrogram) uses native PDF.
 DSS_EXPORT_PLOTLY_JS = r"""
-window.dssExportPlotly = async function (rootId, fmt, stem) {
+window.dssExportPlotly = async function (rootId, fmt, stem, legendSections) {
   const root = document.getElementById(rootId);
   const gd = (root || document).querySelector('.js-plotly-plot, .plotly-graph-div');
   if (!gd || typeof Plotly === 'undefined' || typeof Plotly.toImage !== 'function') {
@@ -15,14 +15,21 @@ window.dssExportPlotly = async function (rootId, fmt, stem) {
     return;
   }
   const wantPdf = String(fmt).toLowerCase() === 'pdf';
+  // Prefer the figure's declared layout size over a short client box (dendrogram
+  // scrolls horizontally and clientHeight can be much smaller than layout.height).
+  const layoutW = Number((gd.layout && gd.layout.width) || 0);
+  const layoutH = Number((gd.layout && gd.layout.height) || 0);
+  const fullW = Number((gd._fullLayout && gd._fullLayout.width) || 0);
+  const fullH = Number((gd._fullLayout && gd._fullLayout.height) || 0);
   const width = Math.max(
-    Math.round((gd._fullLayout && gd._fullLayout.width) || gd.clientWidth || 1200),
+    Math.round(layoutW || fullW || gd.clientWidth || 1200),
     400
   );
-  const height = Math.max(
-    Math.round((gd._fullLayout && gd._fullLayout.height) || gd.clientHeight || 800),
+  let height = Math.max(
+    Math.round(layoutH || fullH || gd.clientHeight || 800),
     300
   );
+  const legend = Array.isArray(legendSections) ? legendSections : [];
   const stamp = (() => {
     const d = new Date();
     const p = (n) => String(n).padStart(2, '0');
@@ -62,6 +69,20 @@ window.dssExportPlotly = async function (rootId, fmt, stem) {
       layout.scene = layout.scene || {};
       layout.scene.camera = JSON.parse(JSON.stringify(gd._fullLayout.scene.camera));
     }
+    // Dendrogram C-labels live as HTML overlays; bake them for export.
+    if (root) {
+      const raw = root.getAttribute('data-dss-clabel-anns');
+      if (raw) {
+        try {
+          const extra = JSON.parse(raw);
+          if (Array.isArray(extra) && extra.length) {
+            layout.annotations = (layout.annotations || []).concat(extra);
+          }
+        } catch (err) {
+          console.warn('Plot export: could not parse C-label annotations', err);
+        }
+      }
+    }
     const dark = pageIsDark();
     const paper = dark ? '#111113' : '#ffffff';
     const ink = dark ? '#e4e4e7' : '#1f1f1f';
@@ -69,6 +90,9 @@ window.dssExportPlotly = async function (rootId, fmt, stem) {
     layout.paper_bgcolor = paper;
     layout.plot_bgcolor = paper;
     layout.font = Object.assign({}, layout.font || {}, { color: ink });
+    layout.autosize = false;
+    layout.width = width;
+    layout.height = height;
     const patchAxis = (axis) => {
       if (!axis || typeof axis !== 'object') return;
       axis.gridcolor = grid;
@@ -162,8 +186,114 @@ window.dssExportPlotly = async function (rootId, fmt, stem) {
     return URL.createObjectURL(new Blob([out], { type: 'application/pdf' }));
   };
 
+  const bakeLegend = (fig, ink) => {
+    if (!legend.length) return height;
+    const fontPx = 12;
+    const lineH = fontPx * 1.35;
+    const markerR = 5;
+    const left = 16;
+    const colGap = 28;
+    const cols = Math.max(1, Math.min(4, Math.floor(width / 220)));
+    const colW = (width - left * 2 - colGap * (cols - 1)) / cols;
+    let legendH = 18;
+    legend.forEach((section) => {
+      legendH += lineH + 4;
+      const entries = section.entries || [];
+      for (let i = 0; i < entries.length; i += cols) legendH += lineH + 2;
+      legendH += 8;
+    });
+    legendH = Math.max(48, legendH);
+    const gap = 28;
+    // Grow the canvas and bottom margin so the legend sits under the plot
+    // (and under dendrogram leaf labels), not inside the existing margin.b.
+    const oldB = Number((fig.layout.margin || {}).b) || 0;
+    const totalH = height + legendH + gap;
+    const anns = Array.isArray(fig.layout.annotations)
+      ? fig.layout.annotations.slice()
+      : [];
+    const shapes = Array.isArray(fig.layout.shapes)
+      ? fig.layout.shapes.slice()
+      : [];
+    // Paper y=0 is the bottom of the figure; draw the legend in the new band.
+    const yPaper = (pxFromBottom) => pxFromBottom / totalH;
+    const addText = (x, yFromBottom, text, bold) => {
+      anns.push({
+        xref: 'paper',
+        yref: 'paper',
+        x: x / width,
+        y: yPaper(yFromBottom),
+        xanchor: 'left',
+        yanchor: 'bottom',
+        showarrow: false,
+        text: bold ? '<b>' + String(text) + '</b>' : String(text),
+        font: { size: fontPx, color: ink, family: 'Arial, sans-serif' },
+      });
+    };
+    const addMarker = (x, yFromBottom, entry) => {
+      if (!entry.color || entry.symbol === 'none') return;
+      if (entry.symbol === 'line') {
+        shapes.push({
+          type: 'line',
+          xref: 'paper',
+          yref: 'paper',
+          x0: (x - 8) / width,
+          x1: (x + 8) / width,
+          y0: yPaper(yFromBottom),
+          y1: yPaper(yFromBottom),
+          line: {
+            color: entry.color,
+            width: 2,
+            dash: entry.dash ? 'dash' : 'solid',
+          },
+        });
+        return;
+      }
+      shapes.push({
+        type: 'circle',
+        xref: 'paper',
+        yref: 'paper',
+        x0: (x - markerR) / width,
+        x1: (x + markerR) / width,
+        y0: yPaper(yFromBottom - markerR),
+        y1: yPaper(yFromBottom + markerR),
+        fillcolor: entry.color,
+        line: { color: ink, width: 0.6 },
+      });
+    };
+    // yanchor is bottom, so text grows upward — start lower in the band.
+    let y = legendH - 20;
+    legend.forEach((section) => {
+      addText(left, y, section.title || 'Legend', true);
+      y -= lineH + 4;
+      const entries = section.entries || [];
+      for (let i = 0; i < entries.length; i += cols) {
+        const row = entries.slice(i, i + cols);
+        row.forEach((entry, col) => {
+          const x0 = left + col * (colW + colGap);
+          addMarker(x0 + 8, y + fontPx * 0.35, entry);
+          const count = entry.count > 0 ? ' (' + entry.count + ')' : '';
+          addText(x0 + 22, y, (entry.name || '') + count, false);
+        });
+        y -= lineH + 2;
+      }
+      y -= 8;
+    });
+    fig.layout.annotations = anns;
+    fig.layout.shapes = shapes;
+    fig.layout.autosize = false;
+    fig.layout.width = width;
+    fig.layout.height = totalH;
+    const margin = Object.assign({}, fig.layout.margin || {});
+    margin.b = oldB + legendH + gap;
+    fig.layout.margin = margin;
+    return totalH;
+  };
+
   try {
     const fig = themedFigure();
+    const dark = pageIsDark();
+    const ink = dark ? '#e4e4e7' : '#1f1f1f';
+    height = bakeLegend(fig, ink);
     if (!wantPdf) {
       const url = await Plotly.toImage(fig, {
         format: 'png',
@@ -205,7 +335,12 @@ window.dssExportPlotly = async function (rootId, fmt, stem) {
 """
 
 
-def export_plot_script(root_id: str, fmt: str, stem: str) -> str:
+def export_plot_script(
+    root_id: str,
+    fmt: str,
+    stem: str,
+    legend: list | None = None,
+) -> str:
     """JS that downloads one on-screen Plotly figure without a backend round-trip."""
     return (
         DSS_EXPORT_PLOTLY_JS
@@ -215,5 +350,67 @@ def export_plot_script(root_id: str, fmt: str, stem: str) -> str:
         + json.dumps(fmt)
         + ", "
         + json.dumps(stem)
+        + ", "
+        + json.dumps(legend or [])
         + ");"
+    )
+
+
+def purge_cluster_label_annotations_script(root_id: str) -> str:
+    """Remove orphaned C-labels Plotly.react left in the live graphDiv.
+
+    Older builds drew C1/C2 as scatter text and/or layout annotations. Plotly.react
+    with a stable uirevision can keep those glyphs after Python stops sending them.
+    This script deletes ``cluster-labels`` traces and null-pads plain C-annotations.
+    """
+    return (
+        """
+(() => {
+  const root = document.getElementById(%s);
+  const gd = (root || document).querySelector('.js-plotly-plot, .plotly-graph-div');
+  if (!gd || typeof Plotly === 'undefined') return;
+
+  const isCLabel = (t) => typeof t === 'string' && /^C\\d+$/.test(t);
+  const data = Array.isArray(gd.data) ? gd.data : [];
+  const drop = [];
+  for (let i = 0; i < data.length; i++) {
+    const tr = data[i] || {};
+    if (tr.name === 'cluster-labels') {
+      drop.push(i);
+      continue;
+    }
+    const texts = tr.text;
+    if (Array.isArray(texts) && texts.length && texts.every(isCLabel)) {
+      drop.push(i);
+    }
+  }
+  if (drop.length && typeof Plotly.deleteTraces === 'function') {
+    Plotly.deleteTraces(gd, drop);
+  }
+
+  const src = (gd.layout && Array.isArray(gd.layout.annotations))
+    ? gd.layout.annotations
+    : [];
+  let annChanged = false;
+  const next = src.map((a) => {
+    if (!a || a.text == null) return a;
+    if (isCLabel(String(a.text))) {
+      annChanged = true;
+      return null;
+    }
+    return a;
+  });
+  if (annChanged) {
+    const padTo = Math.max(next.length, 256);
+    while (next.length < padTo) next.push(null);
+    Plotly.relayout(gd, {annotations: next});
+  }
+
+  // Last resort: wipe the graphDiv; React remount (plot_mount_epoch) rebuilds it.
+  if ((drop.length || annChanged) && typeof Plotly.purge === 'function') {
+    try { Plotly.purge(gd); } catch (err) { /* remount will recover */ }
+  }
+})()
+"""
+        % json.dumps(root_id)
     )

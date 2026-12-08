@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import inspect
 
-from dss_clustering.export.plotly_client import export_plot_script
+from dss_clustering.export.plotly_client import (
+    export_plot_script,
+    purge_cluster_label_annotations_script,
+)
 from dss_clustering.models import Document
 from dss_clustering.states.data_state import DataState
 from dss_clustering.states.plot_state import (
@@ -63,3 +66,11 @@ def test_export_plot_script_stays_in_the_browser():
     assert "themedFigure" in script
     assert "pageIsDark" in script
     assert "#ffffff" in script
+
+
+def test_purge_cluster_label_script_deletes_orphaned_traces():
+    script = purge_cluster_label_annotations_script("plot-panel-dendrogram")
+    assert "plot-panel-dendrogram" in script
+    assert "deleteTraces" in script
+    assert "cluster-labels" in script
+    assert "annotations" in script

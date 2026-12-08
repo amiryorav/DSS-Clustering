@@ -106,7 +106,9 @@ HELP_CONTENT: dict[str, dict[str, str]] = {
             "PCA and UMAP stay off until you click Fit in those cells, so the "
             "Cloud VM stays up. Colour, label, and visibility changes "
             "update the fitted panels automatically; 'Rebuild grid' only "
-            "refits projections. Labels start hidden. "
+            "refits projections. Labels start hidden; the Label button on a "
+            "book shows just that book's name on the map, always in that "
+            "book's point color, and Clear book labels switches those off. "
             "Clicking a point starts a fresh manual group when picking is "
             "inactive, then toggles that book in the group."
         ),
