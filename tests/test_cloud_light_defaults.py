@@ -58,6 +58,23 @@ def test_svd_plot_skips_first_component():
     assert clamped_note == "SVD dims 1,1,2"
 
 
+def test_local_sqlite_ui_gate_is_runtime_state():
+    """Cloud compile must not bake Local database / Saved plots from the laptop env."""
+    import inspect
+
+    from dss_clustering.components import layout, load_saved_plot, save_plot
+    from dss_clustering.components import saved_plots_manager
+    from dss_clustering.states.app_env_state import AppEnvState
+
+    assert "is_local_sqlite" in AppEnvState.get_fields() or hasattr(
+        AppEnvState, "is_local_sqlite"
+    )
+    for mod in (layout, load_saved_plot, save_plot, saved_plots_manager):
+        src = inspect.getsource(mod)
+        assert "AppEnvState.is_local_sqlite" in src
+        assert "if not using_local_sqlite()" not in src
+
+
 def test_export_plot_script_stays_in_the_browser():
     script = export_plot_script("plot-panel-single", "png", "plot")
     assert "dssExportPlotly" in script

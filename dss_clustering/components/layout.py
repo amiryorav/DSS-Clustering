@@ -13,7 +13,7 @@ from dss_clustering.components.google_signin import (
     google_provider,
     google_signin_button,
 )
-from dss_clustering.database_url import using_local_sqlite
+from dss_clustering.states.app_env_state import AppEnvState
 from dss_clustering.states.auth_state import AuthState
 from dss_clustering.states.nav_state import TAB_HELP, NavState
 from dss_clustering.styles import (
@@ -71,10 +71,12 @@ def _auth_chip() -> rx.Component:
 
 
 def _local_db_mark() -> rx.Component:
-    """Present only when this process was started on the SQLite file."""
-    if not using_local_sqlite():
-        return rx.fragment()
-    return rx.badge("Local database", variant="soft", color_scheme="amber", size="1")
+    """Present only when this backend process was started on the SQLite file."""
+    return rx.cond(
+        AppEnvState.is_local_sqlite,
+        rx.badge("Local database", variant="soft", color_scheme="amber", size="1"),
+        rx.fragment(),
+    )
 
 
 def app_header() -> rx.Component:

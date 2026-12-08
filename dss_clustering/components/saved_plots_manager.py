@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import reflex as rx
 
-from dss_clustering.database_url import using_local_sqlite
 from dss_clustering.pipeline.plot_snapshot import KIND_3D, KIND_DENDROGRAM
+from dss_clustering.states.app_env_state import AppEnvState
 from dss_clustering.states.saved_plot_manager_state import (
     FILTER_ALL,
     SavedPlotManagerState,
@@ -22,16 +22,18 @@ _PREVIEW_CONFIG = {
 
 
 def saved_plots_button() -> rx.Component:
-    """Header button. Present only when the app runs on the SQLite file."""
-    if not using_local_sqlite():
-        return rx.fragment()
-    return rx.button(
-        "Saved plots",
-        size="2",
-        variant="soft",
-        color_scheme="amber",
-        aria_label="Open saved plots",
-        on_click=State.open_manager,
+    """Header button. Present only when the backend runs on the SQLite file."""
+    return rx.cond(
+        AppEnvState.is_local_sqlite,
+        rx.button(
+            "Saved plots",
+            size="2",
+            variant="soft",
+            color_scheme="amber",
+            aria_label="Open saved plots",
+            on_click=State.open_manager,
+        ),
+        rx.fragment(),
     )
 
 
@@ -230,42 +232,44 @@ def _preview_panel() -> rx.Component:
 
 
 def saved_plots_dialog() -> rx.Component:
-    """The popup. Mounted once in the page shell; empty off SQLite."""
-    if not using_local_sqlite():
-        return rx.fragment()
-    return rx.dialog.root(
-        rx.dialog.content(
-            rx.hstack(
-                rx.dialog.title("Saved plots", margin="0"),
-                rx.spacer(),
-                rx.dialog.close(
-                    rx.button(
-                        "Close",
-                        size="2",
-                        variant="soft",
-                        color_scheme="gray",
-                    )
+    """The popup. Mounted once in the page shell; hidden off SQLite at runtime."""
+    return rx.cond(
+        AppEnvState.is_local_sqlite,
+        rx.dialog.root(
+            rx.dialog.content(
+                rx.hstack(
+                    rx.dialog.title("Saved plots", margin="0"),
+                    rx.spacer(),
+                    rx.dialog.close(
+                        rx.button(
+                            "Close",
+                            size="2",
+                            variant="soft",
+                            color_scheme="gray",
+                        )
+                    ),
+                    width="100%",
+                    align="center",
                 ),
-                width="100%",
-                align="center",
+                rx.cond(
+                    State.status_message != "",
+                    rx.text(State.status_message, size="2", color="gray"),
+                ),
+                rx.flex(
+                    _list_panel(),
+                    _preview_panel(),
+                    gap="4",
+                    direction=rx.breakpoints(initial="column", md="row"),
+                    width="100%",
+                    margin_top="0.75rem",
+                ),
+                max_width="1200px",
+                width="95vw",
+                max_height="90vh",
+                overflow_y="auto",
             ),
-            rx.cond(
-                State.status_message != "",
-                rx.text(State.status_message, size="2", color="gray"),
-            ),
-            rx.flex(
-                _list_panel(),
-                _preview_panel(),
-                gap="4",
-                direction=rx.breakpoints(initial="column", md="row"),
-                width="100%",
-                margin_top="0.75rem",
-            ),
-            max_width="1200px",
-            width="95vw",
-            max_height="90vh",
-            overflow_y="auto",
+            open=State.is_open,
+            on_open_change=State.set_open,
         ),
-        open=State.is_open,
-        on_open_change=State.set_open,
+        rx.fragment(),
     )
